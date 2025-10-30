@@ -18,59 +18,63 @@ namespace SystemMonitor.Presentation;
 /// </summary>
 internal class Program
 {
-    /// <summary>
-    /// Entry point of the application.
-    /// </summary>
-    /// <param name="args">Command line arguments.</param>
-    /// <returns>Exit code (0 for success, non-zero for error).</returns>
-    static async Task<int> Main(string[] args)
-    {
-        try
-        {
-            var platformInfo = SystemResourceRepositoryFactory.GetPlatformSupportInfo();
-            
-            Console.WriteLine("System Monitor Starting...");
-            Console.WriteLine($"Platform: {platformInfo.PlatformName}");
-            Console.WriteLine($"Support Status: {(platformInfo.IsFullySupported ? "Full Support" : "Not Supported")}");
-            Console.WriteLine("Press Ctrl+C to stop monitoring");
-            Console.WriteLine();
+	/// <summary>
+	/// Entry point of the application.
+	/// </summary>
+	/// <param name="args">Command line arguments.</param>
+	/// <returns>Exit code (0 for success, non-zero for error).</returns>
+	static async Task<int> Main(string[] args)
+	{
+		try
+		{
+			var platformInfo = SystemResourceRepositoryFactory.GetPlatformSupportInfo();
 
-            // Create and configure the host with dependency injection
-            using var host = CreateHostBuilder(args).Build();
-            
-            // Register plugins
-            RegisterPlugins(host.Services);
-            
-            // Get the monitoring service
-            var monitorService = host.Services.GetRequiredService<ISystemMonitorAppService>();
-            
-            // Set up cancellation token for graceful shutdown
-            using var cancellationTokenSource = new CancellationTokenSource();
-            Console.CancelKeyPress += (_, e) =>
-            {
-                e.Cancel = true;
-                cancellationTokenSource.Cancel();
-            };
+			Console.WriteLine("System Monitor Starting...");
+			Console.WriteLine($"Platform: {platformInfo.PlatformName}");
+			Console.WriteLine($"Support Status: {(platformInfo.IsFullySupported ? "Full Support" : "Not Supported")}");
+			Console.WriteLine("Press Ctrl+C to stop monitoring");
+			Console.WriteLine();
 
-            // Start monitoring with 5-second intervals
-            var monitoringInterval = TimeSpan.FromSeconds(5);
-            await monitorService.StartMonitoringAsync(monitoringInterval, cancellationTokenSource.Token);
+			// Create and configure the host with dependency injection
+			using var host = CreateHostBuilder(args).Build();
 
-            return 0;
-        }
-        catch (OperationCanceledException)
-        {
-            Console.WriteLine("\nSystem Monitor stopped by user.");
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"\nCritical error: {ex.Message}");
-            Console.WriteLine("Press any key to exit...");
-            Console.ReadKey();
-            return 1;
-        }
-    }
+			// Register plugins
+			RegisterPlugins(host.Services);
+
+			// Get the monitoring service
+			var monitorService = host.Services.GetRequiredService<ISystemMonitorAppService>();
+
+			// Set up cancellation token for graceful shutdown
+			using var cancellationTokenSource = new CancellationTokenSource();
+			Console.CancelKeyPress += (_, e) =>
+			{
+				e.Cancel = true;
+				cancellationTokenSource.Cancel();
+			};
+
+			// Read monitoring interval from configuration
+			var configuration = host.Services.GetRequiredService<IConfiguration>();
+			var monitoringIntervalSeconds = GetMonitoringInterval(configuration);
+
+			// Start monitoring with the configured interval
+			var monitoringInterval = TimeSpan.FromSeconds(monitoringIntervalSeconds);
+			await monitorService.StartMonitoringAsync(monitoringInterval, cancellationTokenSource.Token);
+
+			return 0;
+		}
+		catch (OperationCanceledException)
+		{
+			Console.WriteLine("\nSystem Monitor stopped by user.");
+			return 0;
+		}
+		catch (Exception ex)
+		{
+			Console.WriteLine($"\nCritical error: {ex.Message}");
+			Console.WriteLine("Press any key to exit...");
+			Console.ReadKey();
+			return 1;
+		}
+	}
 
     /// <summary>
     /// Creates and configures the host builder with dependency injection and logging.
@@ -104,7 +108,9 @@ internal class Program
                 // Configure plugin settings
                 services.Configure<RestApiPluginSettings>(
                     context.Configuration.GetSection("RestApiPlugin"));
-            })
+                services.Configure<SamplingPluginSettings>(
+                    context.Configuration.GetSection("SamplingPlugin"));
+			})
             .ConfigureLogging(logging =>
             {
                 logging.ClearProviders();
@@ -118,47 +124,62 @@ internal class Program
                 logging.AddFilter("SystemMonitor", LogLevel.None);
             });
 
-    /// <summary>
-    /// Registers plugins with the plugin manager.
-    /// </summary>
-    /// <param name="services">The service provider.</param>
-    private static void RegisterPlugins(IServiceProvider services)
-    {
-        var pluginManager = services.GetRequiredService<IPluginManager>();
-        var loggerFactory = services.GetRequiredService<ILoggerFactory>();
-        var configuration = services.GetRequiredService<IConfiguration>();
+	/// <summary>
+	/// Registers plugins with the plugin manager.
+	/// </summary>
+	/// <param name="services">The service provider.</param>
+	private static void RegisterPlugins(IServiceProvider services)
+	{
+		var pluginManager = services.GetRequiredService<IPluginManager>();
+		var loggerFactory = services.GetRequiredService<ILoggerFactory>();
+		var configuration = services.GetRequiredService<IConfiguration>();
 
-        // Register the file logging plugin
-        var fileLoggingPlugin = new FileLoggingPlugin(
-            loggerFactory.CreateLogger<FileLoggingPlugin>());
-        
-        pluginManager.RegisterPlugin(fileLoggingPlugin);
+		// Register the file logging plugin
+		var fileLoggingPlugin = new FileLoggingPlugin(
+			loggerFactory.CreateLogger<FileLoggingPlugin>());
 
-        // Register the REST API plugin
-        var restApiSettings = new RestApiPluginSettings();
-        configuration.GetSection("RestApiPlugin").Bind(restApiSettings);
+		pluginManager.RegisterPlugin(fileLoggingPlugin);
 
-        // Only register the REST API plugin if an endpoint URL is configured
-        if (!string.IsNullOrWhiteSpace(restApiSettings.ApiEndpointUrl))
-        {
-            var httpClientFactory = services.GetRequiredService<IHttpClientFactory>();
-            var httpClient = httpClientFactory.CreateClient(nameof(RestApiPlugin));
-            
-            var restApiPlugin = new RestApiPlugin(
-                loggerFactory.CreateLogger<RestApiPlugin>(),
-                httpClient,
-                restApiSettings);
-            
-            //pluginManager.RegisterPlugin(restApiPlugin);
-        }
+		// Register the REST API plugin
+		var restApiSettings = new RestApiPluginSettings();
+		configuration.GetSection("RestApiPlugin").Bind(restApiSettings);
+
+		// Only register the REST API plugin if an endpoint URL is configured
+		if (!string.IsNullOrWhiteSpace(restApiSettings.ApiEndpointUrl))
+		{
+			var httpClientFactory = services.GetRequiredService<IHttpClientFactory>();
+			var httpClient = httpClientFactory.CreateClient(nameof(RestApiPlugin));
+
+			var restApiPlugin = new RestApiPlugin(
+				loggerFactory.CreateLogger<RestApiPlugin>(),
+				httpClient,
+				restApiSettings);
+
+			//pluginManager.RegisterPlugin(restApiPlugin);
+		}
 
 		// Register the Sampling plugin
 
-        var samplingPluginSettings = new SamplingPluginSettings();
-        configuration.GetSection("SamplingPlugin").Bind(samplingPluginSettings);
+		var samplingPluginSettings = new SamplingPluginSettings();
+		configuration.GetSection("SamplingPlugin").Bind(samplingPluginSettings);
 
-		var samplingInterval = configuration.GetValue<int>("SamplingPlugin:Interval", 10000);
-		var samplingPlugin = new SamplingPlugin(loggerFactory.CreateLogger<SamplingPlugin>(), fileLoggingPlugin, samplingPluginSettings);
+		// Ensure configuration values are read correctly
+		//var monitoringIntervalSeconds = configuration.GetValue<int?>("Console:Interval") ?? 10;
+		var fileLoggingInterval = GetMonitoringInterval(configuration);
+
+		var samplingPlugin = new SamplingPlugin(loggerFactory.CreateLogger<SamplingPlugin>(), fileLoggingPlugin, fileLoggingInterval, samplingPluginSettings);
 		pluginManager.RegisterPlugin(samplingPlugin);
+	}
+
+	/// <summary>  
+	/// Reads the monitoring interval from the nested Logging section in appsettings.json.  
+	/// </summary>  
+	/// <param name="configuration">The application configuration.</param>  
+	/// <returns>The monitoring interval in seconds.</returns>  
+	private static int GetMonitoringInterval(IConfiguration configuration)
+	{
+		// Use the GetSection method to navigate to the nested Logging:Console:Interval section  
+		var loggingSection = configuration.GetSection("Logging:Console");
+		return loggingSection.GetValue<int>("Interval", 10); // Default to 10 seconds if not found  
 	}
 }

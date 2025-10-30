@@ -18,11 +18,13 @@ namespace SystemMonitor.Infrastructure.Plugins
 	{
 		private readonly int _Interval;
 		private readonly SamplingPluginSettings _Settings;
+		private readonly int _FileLoggingInterval;
 		private List<SystemResource> _samples = new List<SystemResource>();
-		public SamplingPlugin(ILogger<SamplingPlugin> logger, FileLoggingPlugin fileLoggingPlugin, SamplingPluginSettings pluginSettings) : base(logger) 
+		public SamplingPlugin(ILogger<SamplingPlugin> logger, FileLoggingPlugin fileLoggingPlugin, int fileLoggingInterval, SamplingPluginSettings pluginSettings) : base(logger) 
 		{ 
 			_fileLoggingPlugin = fileLoggingPlugin;
 			_Settings = pluginSettings;
+			_FileLoggingInterval = fileLoggingInterval;
 			
 		}
 		public override string Name => "SamplingPliugin";
@@ -32,9 +34,10 @@ namespace SystemMonitor.Infrastructure.Plugins
 		FileLoggingPlugin _fileLoggingPlugin;
 		protected override async Task OnProcessUpdateAsync(SystemResource systemResource, CancellationToken cancellationToken = default)
 		{
-			//int Interval = _configuration.GetValue<int>("SamplingPlugin:Interval");
+			int Interval = _Settings.Interval;
+			int numOfSamples = Interval / (_FileLoggingInterval * 1000);
 			_samples.Add(systemResource);
-			if (_samples.Count == 4)
+			if (_samples.Count == numOfSamples)
 			{
 				//await _fileLoggingPlugin.ProcessUpdateAsync(systemResource, cancellationToken);
 				await _fileLoggingPlugin.ProcessAverageAsync(new SystemResourceAverage
